@@ -64,11 +64,11 @@ export function buildRememberedMessage(memories: Array<{
 async function runStalenessSweep(
   store: MemoryStore,
   ctx: ExtensionContext,
+  staleDays: number,
   _committedId: number
 ): Promise<void> {
-  if (!ctx.hasUI) return;
+  if (!ctx.hasUI || staleDays <= 0) return;
 
-  const staleDays = resolveStaleDays();
   const project = ctx.cwd ? store.getProject(resolve(ctx.cwd)) : null;
   const stale = store.staleMemories({
     projectId: project?.id ?? null,
@@ -77,8 +77,9 @@ async function runStalenessSweep(
   });
 
   for (const memory of stale) {
+    const label = memory.text.length > 120 ? `${memory.text.slice(0, 120)}…` : memory.text;
     const choice = await ctx.ui.select(
-      "Still relevant?",
+      `Still relevant? "${label}"`,
       ["Keep", "Drop"],
       { timeout: 30000 }
     );
@@ -223,6 +224,17 @@ function memoryToJson(memory: {
 export default function memoryExtension(pi: ExtensionAPI): void {
   const store = MemoryStore.forDefault();
   let injected = false;
+  let staleDays = 90;
+  try {
+    staleDays = resolveStaleDays();
+  } catch (err) {
+    // Fail loudly at startup, but keep the extension usable: sweep disabled.
+    staleDays = 0;
+    const message = err instanceof Error ? err.message : String(err);
+    pi.on("session_start", (_event, ctx) => {
+      ctx.ui.notify(`Invalid MEMORY_STALE_DAYS — staleness sweep disabled: ${message}`, "error");
+    });
+  }
 
   pi.on("session_start", (_event, ctx) => {
     injected = false;
@@ -294,7 +306,7 @@ export default function memoryExtension(pi: ExtensionAPI): void {
       }
 
       if (ctx.hasUI && result.id) {
-        void runStalenessSweep(store, ctx, result.id).catch(() => {});
+        void runStalenessSweep(store, ctx, staleDays, result.id).catch(() => {});
       }
 
       return {
@@ -311,9 +323,12 @@ export default function memoryExtension(pi: ExtensionAPI): void {
     description: "Recall stored memories filtered by project, tags, kind, and limit.",
     parameters: RecallParams,
     async execute(_toolCallId: string, params: RecallMemoryArgs, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: ExtensionToolContext) {
+      // Default to the current project plus globals so a bare recall never
+      // leaks memories from unrelated projects.
+      const project = ctx.cwd ? store.registerProject(resolve(ctx.cwd)) : null;
       const result = store.recall({
-        projectId: params.projectId,
-        includeGlobal: params.includeGlobal ?? false,
+        projectId: params.projectId ?? project?.id,
+        includeGlobal: params.includeGlobal ?? true,
         tags: params.tags,
         kind: params.kind,
         limit: params.limit ?? 20,
@@ -356,7 +371,7 @@ export default function memoryExtension(pi: ExtensionAPI): void {
         }
 
         if (ctx.hasUI && result.id) {
-          void runStalenessSweep(store, ctx, result.id).catch(() => {});
+          void runStalenessSweep(store, ctx, staleDays, result.id).catch(() => {});
         }
 
         ctx.ui.notify(`Committed memory ${result.id}`, "info");

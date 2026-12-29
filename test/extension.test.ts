@@ -816,3 +816,105 @@ test("/memory list and /memory forget commands work", async () => {
     temp.cleanup();
   }
 });
+test("staleness sweep prompt names the memory being reviewed", async () => {
+  const temp = temporaryDb();
+  const previousDb = process.env.MEMORY_DB;
+  process.env.MEMORY_DB = temp.path;
+  const previousStaleDays = process.env.MEMORY_STALE_DAYS;
+  process.env.MEMORY_STALE_DAYS = "30";
+  try {
+    const { pi, tools } = makeMockPi();
+    memoryExtension(pi);
+    const commitTool = tools.get("memory_commit");
+    const store = MemoryStore.forPath(temp.path);
+    const cwd = temp.cleanupDir;
+    const project = store.registerProject(resolve(cwd));
+    const stale = makeStaleMemory(store, project.id, 1_000);
+    const titles: string[] = [];
+    const ctx = extensionContext(cwd, true, {
+      select: async (title: string) => {
+        titles.push(title);
+        return "Keep";
+      },
+    });
+
+    await commitTool.execute("call-sweep-title", { text: "new memory" }, undefined, undefined, ctx);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(titles.length, 1);
+    assert.ok(titles[0].includes(stale.memory!.text), `title should name the memory, got: ${titles[0]}`);
+    store.close();
+  } finally {
+    if (previousDb === undefined) delete process.env.MEMORY_DB;
+    else process.env.MEMORY_DB = previousDb;
+    if (previousStaleDays === undefined) delete process.env.MEMORY_STALE_DAYS;
+    else process.env.MEMORY_STALE_DAYS = previousStaleDays;
+    temp.cleanup();
+  }
+});
+
+test("memory_recall without args returns only current project and global memories", async () => {
+  const temp = temporaryDb();
+  const previousDb = process.env.MEMORY_DB;
+  process.env.MEMORY_DB = temp.path;
+  try {
+    const { pi, tools } = makeMockPi();
+    memoryExtension(pi);
+    const recallTool = tools.get("memory_recall");
+    const store = MemoryStore.forPath(temp.path);
+    const cwd = temp.cleanupDir;
+    const project = store.registerProject(resolve(cwd));
+    const other = store.registerProject(resolve(cwd, "other-project"));
+    store.commitMemory({ text: "project memory", projectId: project.id });
+    store.commitMemory({ text: "global memory", global: true });
+    store.commitMemory({ text: "other project memory", projectId: other.id });
+
+    const ctx = extensionContext(cwd, false);
+    const result = await recallTool.execute("call-recall", {}, undefined, undefined, ctx);
+    const texts = JSON.parse(result.content[0].text as string).map((m: { text: string }) => m.text).sort();
+    assert.deepEqual(texts, ["global memory", "project memory"]);
+    store.close();
+  } finally {
+    if (previousDb === undefined) delete process.env.MEMORY_DB;
+    else process.env.MEMORY_DB = previousDb;
+    temp.cleanup();
+  }
+});
+
+test("invalid MEMORY_STALE_DAYS notifies at session start and disables the sweep", async () => {
+  const temp = temporaryDb();
+  const previousDb = process.env.MEMORY_DB;
+  process.env.MEMORY_DB = temp.path;
+  const previousStaleDays = process.env.MEMORY_STALE_DAYS;
+  process.env.MEMORY_STALE_DAYS = "bogus";
+  try {
+    const { pi, tools, handlers } = makeMockPi();
+    memoryExtension(pi);
+    const commitTool = tools.get("memory_commit");
+    const store = MemoryStore.forPath(temp.path);
+    const cwd = temp.cleanupDir;
+    const project = store.registerProject(resolve(cwd));
+    makeStaleMemory(store, project.id, 1_000);
+    const notifications: string[] = [];
+    const ctx = extensionContext(cwd, true, {
+      notify: (message: string) => notifications.push(message),
+      select: async () => {
+        throw new Error("sweep must be disabled");
+      },
+    });
+
+    const start = handlers.get("session_start")![0];
+    start({}, ctx);
+    await commitTool.execute("call-no-sweep", { text: "new memory" }, undefined, undefined, ctx);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.ok(notifications.some((n) => n.includes("MEMORY_STALE_DAYS")));
+    store.close();
+  } finally {
+    if (previousDb === undefined) delete process.env.MEMORY_DB;
+    else process.env.MEMORY_DB = previousDb;
+    if (previousStaleDays === undefined) delete process.env.MEMORY_STALE_DAYS;
+    else process.env.MEMORY_STALE_DAYS = previousStaleDays;
+    temp.cleanup();
+  }
+});
