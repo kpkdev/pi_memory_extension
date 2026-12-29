@@ -1,0 +1,35 @@
+{
+  "name": "memory-extension-pi",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "A Pi extension that stores user-curated facts in SQLite.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "memory",
+    "sqlite"
+  ],
+  "files": [
+    "index.ts",
+    "src",
+    "README.md",
+    "install.sh"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit",
+    "build": "tsc --emitDeclarationOnly --declaration --outDir dist"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@types/node": "^24.10.1",
+    "typescript": "^5.9.3"
+  }
+}
